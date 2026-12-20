@@ -1,0 +1,99 @@
+name: ZV-E10 Lite+ zh v1.0.10
+'on':
+  push:
+    branches: [liteplus-zh-v1.0.10]
+    paths: [.github/workflows/liteplus-zh.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the public v1.0.10 source
+        uses: actions/checkout@v7
+        with:
+          repository: nolan2628/ZVE10-Plugin
+          ref: '8d1742185625c025138c27cd1a6f321ead444956'
+          persist-credentials: false
+          submodules: false
+
+      - name: Prepare build environment
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 8d1742185625c025138c27cd1a6f321ead444956
+          git submodule update --init --depth 1 third_party/lvgl
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi g++-arm-linux-gnueabi cmake ninja-build python3-pyelftools
+
+      - name: Test and compile the Chinese Lite+ profile
+        run: |
+          set -euo pipefail
+          cfg=(
+            -DZVP_PROFILE=CUSTOM
+            -DZVP_LANG_EN=OFF
+            -DZVP_LANG_VI=OFF
+            -DZVP_LANG_JA=OFF
+            -DZVP_LANG_TH=OFF
+            -DZVP_ENABLE_RAW14_PATCH=OFF
+            -DZVP_ENABLE_AWB_PATCH=OFF
+            -DZVP_FEAT_LUT=ON
+            -DZVP_FEAT_LUT_LEGACY_V1=ON
+            -DZVP_FEAT_COLOR_CAL=ON
+            -DZVP_FEAT_NATIVE_TOUCH=ON
+            -DZVP_FEAT_PALETTE=ON
+            -DZVP_FEAT_ASPECT=OFF
+            -DZVP_FEAT_PB_FOCUS=ON
+            -DZVP_FEAT_HIRES=OFF
+            -DZVP_FEAT_SAFETY_SHUTTER=OFF
+            -DZVP_FEAT_FOCUS_BRACKET=OFF
+            -DZVP_FEAT_FILM_BRACKET=OFF
+            -DZVP_FEAT_DOUBLE_EXP=OFF
+            -DZVP_FEAT_POSE_GUIDE=ON
+            -DZVP_FEAT_SOUND=OFF
+            -DZVP_FEAT_ZOOM_LEVER=ON
+            -DZVP_FEAT_WIFI5G=ON
+            -DZVP_FEAT_VIDEO_META=OFF
+            -DZVP_FEAT_FILTER_LOG=OFF
+          )
+          cmake -G Ninja -S . -B build-host -DZVP_BUILD_HOST_TESTS=ON "${cfg[@]}"
+          cmake --build build-host --parallel "$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+          cmake -G Ninja -S . -B build-arm -DCMAKE_TOOLCHAIN_FILE=cmake/zve10_arm_soft.cmake "${cfg[@]}" | tee arm-config.log
+          for setting in "${cfg[@]}"; do
+            kv=${setting#-D}
+            grep -Eq "^${kv%%=*}:[^=]+=${kv#*=}$" build-arm/CMakeCache.txt
+          done
+          grep -F 'Profile=CUSTOM Enabled=[LUT;LUT_LEGACY_V1;COLOR_CAL;NATIVE_TOUCH;PALETTE;PB_FOCUS;POSE_GUIDE;ZOOM_LEVER;WIFI5G]' arm-config.log
+          cmake --build build-arm --target zve10plugin --parallel "$(nproc)"
+          mkdir -p dist
+          cp build-arm/libzve10plugin.so dist/
+          /usr/bin/python3 tools/verify_elf_abi.py dist/libzve10plugin.so | tee abi-verify.log
+          (cd dist && sha256sum libzve10plugin.so > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          {
+            echo 'ZVE10-Plugin v1.0.10 Lite+ zh'
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Build time (UTC): $(date -u +%FT%TZ)"
+            echo "Bytes: $(stat -c %s dist/libzve10plugin.so)"
+            cat dist/SHA256SUMS.txt
+            grep -F '[ZVP] Profile=' arm-config.log
+            printf '%s\n' "${cfg[@]}"
+            cat abi-verify.log
+          } > dist/build_manifest.txt
+          cat dist/build_manifest.txt
+
+      - name: Upload verified plugin and build record
+        uses: actions/upload-artifact@v7
+        with:
+          name: ZVE10-LitePlus-zh-v1.0.10
+          path: |
+            dist/libzve10plugin.so
+            dist/SHA256SUMS.txt
+            dist/build_manifest.txt
+          if-no-files-found: error
+          retention-days: 30
